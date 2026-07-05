@@ -1,0 +1,66 @@
+@page "/register"
+@inject AuthService Auth
+@inject CurrentUserService CurrentUser
+@inject NavigationManager Nav
+
+<PageTitle>Register</PageTitle>
+<h1>Register as Artist</h1>
+
+<div class="col-md-5">
+    <div class="mb-2"><input class="form-control" placeholder="First name" @bind="firstName" /></div>
+    <div class="mb-2"><input class="form-control" placeholder="Last name" @bind="lastName" /></div>
+    <div class="mb-2"><input class="form-control" placeholder="Middle name (optional)" @bind="middleName" /></div>
+    <div class="mb-2"><input class="form-control" placeholder="Email" @bind="email" /></div>
+    <div class="mb-2"><input class="form-control" placeholder="Phone" @bind="phone" /></div>
+    <div class="mb-2"><input type="password" class="form-control" placeholder="Password" @bind="password" /></div>
+    <div class="mb-2"><input class="form-control" placeholder="Stage name" @bind="stageName" /></div>
+    <div class="mb-2">
+        <select class="form-select" @bind="type">
+            <option value="@ArtistType.Solo">Solo</option>
+            <option value="@ArtistType.Band">Band</option>
+        </select>
+    </div>
+    <button class="btn btn-primary" @onclick="DoRegister" disabled="@busy">Register</button>
+    <a class="btn btn-link" href="login">Login</a>
+
+    @if (error is not null)
+    {
+        <div class="alert alert-danger mt-3">@error</div>
+    }
+</div>
+
+@code {
+    private string firstName = "";
+    private string lastName = "";
+    private string? middleName;
+    private string email = "";
+    private string phone = "";
+    private string password = "";
+    private string stageName = "";
+    private ArtistType type = ArtistType.Solo;
+    private string? error;
+    private bool busy;
+
+    private async Task DoRegister()
+    {
+        error = null;
+        busy = true;
+        try
+        {
+            var artist = await Auth.RegisterArtistAsync(
+                firstName, lastName,
+                string.IsNullOrWhiteSpace(middleName) ? null : middleName,
+                email, phone, password, type, stageName);
+            CurrentUser.SignIn(artist);
+            Nav.NavigateTo("/");
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

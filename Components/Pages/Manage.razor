@@ -1,0 +1,416 @@
+@page "/manage"
+@inject CurrentUserService CurrentUser
+@inject ManagerService Mgr
+@inject BookingService Booking
+@inject NavigationManager Nav
+
+<PageTitle>Manage Sessions</PageTitle>
+
+<div class="d-flex align-items-center mb-3">
+    <h1 class="me-3 mb-0">Manage Sessions</h1>
+    <button class="btn btn-sm btn-outline-secondary me-2" @onclick="RefreshClick" disabled="@busy">Refresh</button>
+    <a class="btn btn-sm btn-success" href="manage/create">+ New Session</a>
+</div>
+
+@if (!CurrentUser.IsLoggedIn)
+{
+    <p>Redirecting to login…</p>
+}
+else if (CurrentUser.User is not Manager me)
+{
+    <div class="alert alert-warning">This page is for managers.</div>
+}
+else if (sessions is null)
+{
+    <p>Loading…</p>
+}
+else if (sessions.Count == 0)
+{
+    <div class="alert alert-info">No sessions yet.</div>
+}
+else
+{
+    <table class="table table-sm">
+        <thead><tr>
+            <th>Start</th><th>End</th><th>Artist</th><th>Room</th><th>Studio</th>
+            <th>Status</th><th>Payment</th><th>Manager</th><th>Employees</th><th>Actions</th>
+        </tr></thead>
+        <tbody>
+        @foreach (var s in sessions)
+        {
+            <tr class="@RowClass(s.SessionStatus)">
+                <td>@s.StartTime.ToString("g")</td>
+                <td>@s.EndTime.ToString("g")</td>
+                <td>@string.Join(", ", s.Artists.Select(a => a.StageName))</td>
+                <td>@s.Room?.Number</td>
+                <td>@s.Room?.Studio.Name</td>
+                <td>@s.SessionStatus</td>
+                <td>@s.PaymentStatus</td>
+                <td>@(s.Manager is null ? "(unclaimed)" : s.Manager.FirstName)</td>
+                <td>@s.Employees.Count</td>
+                <td>
+                    @if (s.SessionStatus == SessionStatus.Pending)
+                    {
+                        <button class="btn btn-sm btn-outline-primary" @onclick="() => Act(me!.Id, s.Id, Mgr.ConfirmAsync)" disabled="@busy">Confirm</button>
+                    }
+                    @if (s.SessionStatus == SessionStatus.Confirmed)
+                    {
+                        <button class="btn btn-sm btn-outline-success" @onclick="() => Act(me!.Id, s.Id, Mgr.CompleteAsync)" disabled="@busy">Complete</button>
+                        @if (s.PaymentStatus == PaymentStatus.Unpaid)
+                        {
+                            <button class="btn btn-sm btn-outline-info" @onclick="() => Act(me!.Id, s.Id, Mgr.RecordPaymentAsync)" disabled="@busy">Record Payment</button>
+                        }
+                    }
+                    @if (s.SessionStatus == SessionStatus.Pending || s.SessionStatus == SessionStatus.Confirmed)
+                    {
+                        <button class="btn btn-sm btn-outline-warning" @onclick="() => StartPostpone(s.Id)" disabled="@busy">Postpone</button>
+                    }
+                    @if (s.SessionStatus == SessionStatus.Postponed)
+                    {
+                        <button class="btn btn-sm btn-outline-warning" @onclick="() => StartReassign(s)" disabled="@busy">Reassign</button>
+                    }
+                    @if (CanCancel(s.SessionStatus))
+                    {
+                        <button class="btn btn-sm btn-outline-danger" @onclick="() => StartCancel(s.Id, s.SessionStatus)" disabled="@busy">Cancel</button>
+                    }
+                    @if (s.SessionStatus == SessionStatus.Pending || s.SessionStatus == SessionStatus.Confirmed || s.SessionStatus == SessionStatus.Postponed)
+                    {
+                        <button class="btn btn-sm btn-outline-secondary" @onclick="() => StartAssignEmployee(s.Id)" disabled="@busy">Assign Employee</button>
+                    }
+                </td>
+            </tr>
+        }
+        </tbody>
+    </table>
+
+    @if (activeAction == "postpone" && activeSessionId.HasValue)
+    {
+        var psn = ActiveSession();
+        <div class="card mt-3 col-md-8 border-warning">
+            <div class="card-body">
+                <h5>Step 1 of 2 — Postpone to a new time</h5>
+                @if (psn is not null)
+                {
+                    <p class="text-muted small mb-2">
+                        Session in <strong>Room #@psn.Room?.Number</strong> (@psn.Room?.Studio.Name),
+                        currently <strong>@psn.StartTime.ToString("g") — @psn.EndTime.ToString("g")</strong>.
+                        Only the time changes here; the room stays the same. If that room conflicts at the new time,
+                        you'll Reassign in step 2.
+                    </p>
+                }
+                <div class="row g-2">
+                    <div class="col-md-4">
+                        <label class="form-label">Date</label>
+                        <input type="date" class="form-control" @bind="postDate" min="@minDate.ToString("yyyy-MM-dd")"/>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label">Start</label>
+                        <input type="time" class="form-control" @bind="postStart" min="@MinTimeAttr" max="@MaxTimeAttr"/>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label">End</label>
+                        <input type="time" class="form-control" @bind="postEnd" min="@MinTimeAttr" max="@MaxTimeAttr"/>
+                    </div>
+                </div>
+                @if (minTime.HasValue)
+                {
+                    <small class="text-muted">Studio hours: @minTime.Value.ToString("HH:mm") – @maxTime!.Value.ToString("HH:mm").</small>
+                }
+                <div class="mt-2">
+                    <button class="btn btn-primary" @onclick="SubmitPostpone" disabled="@busy">Submit</button>
+                    <button class="btn btn-link" @onclick="ClearAction" disabled="@busy">Cancel</button>
+                </div>
+            </div>
+        </div>
+    }
+    else if (activeAction == "reassign" && activeSessionId.HasValue)
+    {
+        var rsn = ActiveSession();
+        <div class="card mt-3 col-md-8 border-warning">
+            <div class="card-body">
+                <h5>@(cameFromPostpone ? "Step 2 of 2 — " : "")Reassign to a new room</h5>
+                @if (rsn is not null)
+                {
+                    <p class="text-muted small mb-2">
+                        New slot: <strong>@rsn.StartTime.ToString("g") — @rsn.EndTime.ToString("g")</strong>.
+                        Current room: <strong>Room #@rsn.Room?.Number</strong> (@rsn.Room?.Studio.Name).
+                        Picking a room returns this session to <strong>Pending</strong> so it can be re-confirmed.
+                        Times don't change here.
+                    </p>
+                }
+                @if (reassignRooms is null)
+                {
+                    <p>Loading…</p>
+                }
+                else if (reassignRooms.Count == 0)
+                {
+                    <div class="alert alert-info">No rooms available for this slot.</div>
+                }
+                else
+                {
+                    <table class="table table-sm">
+                        <thead><tr><th>#</th><th>Type</th><th>Capacity</th><th>Rate</th><th>Studio</th><th></th></tr></thead>
+                        <tbody>
+                        @foreach (var r in reassignRooms)
+                        {
+                            var isCurrent = rsn?.Room?.Id == r.Id;
+                            <tr class="@(isCurrent ? "table-active" : "")">
+                                <td>@r.Number @(isCurrent ? "(current)" : "")</td>
+                                <td>@r.Type</td><td>@r.Capacity</td>
+                                <td>@r.HourlyRate</td><td>@r.Studio.Name</td>
+                                <td>
+                                    @if (!isCurrent)
+                                    {
+                                        <button class="btn btn-sm btn-outline-primary" @onclick="() => SubmitReassign(r.Id)" disabled="@busy">Pick</button>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                }
+                <button class="btn btn-outline-secondary me-2" @onclick="ClearAction" disabled="@busy">Keep current room (stay Postponed)</button>
+            </div>
+        </div>
+    }
+    else if (activeAction == "cancel" && activeSessionId.HasValue)
+    {
+        <div class="card mt-3 col-md-6">
+            <div class="card-body">
+                <h5>Cancel session #@activeSessionId</h5>
+                @if (cancelWasConfirmed)
+                {
+                    <div class="mb-2">
+                        <label class="form-label">Cancellation fee (optional)</label>
+                        <input type="number" min="0" step="0.01" class="form-control" @bind="cancelFee" placeholder="0.00"/>
+                        <small class="text-muted">Applies only when cancelling a Confirmed session.</small>
+                    </div>
+                }
+                else
+                {
+                    <p class="text-muted">No cancellation fee — session is not Confirmed.</p>
+                }
+                <button class="btn btn-danger" @onclick="SubmitCancel" disabled="@busy">Confirm Cancel</button>
+                <button class="btn btn-link" @onclick="ClearAction" disabled="@busy">Back</button>
+            </div>
+        </div>
+    }
+    else if (activeAction == "assignEmp" && activeSessionId.HasValue)
+    {
+        <div class="card mt-3 col-md-6">
+            <div class="card-body">
+                <h5>Assign Employee to session #@activeSessionId</h5>
+                @if (employees is null)
+                {
+                    <p>Loading…</p>
+                }
+                else
+                {
+                    <select class="form-select mb-2" @bind="selectedEmployeeId">
+                        <option value="0">(pick one)</option>
+                        @foreach (var e in employees)
+                        {
+                            <option value="@e.Id">@e.FirstName @e.LastName — @e.GetType().Name</option>
+                        }
+                    </select>
+                    <button class="btn btn-primary" @onclick="SubmitAssignEmployee" disabled="@busy">Submit</button>
+                    <button class="btn btn-link" @onclick="ClearAction" disabled="@busy">Cancel</button>
+                }
+            </div>
+        </div>
+    }
+}
+
+@if (error is not null)
+{
+    <div class="alert alert-danger mt-2">@error</div>
+}
+
+@code {
+    private List<Session>? sessions;
+    private string? error;
+    private bool busy;
+    
+    private string? activeAction;
+    private int? activeSessionId;
+    
+    private DateOnly? postDate;
+    private TimeOnly? postStart;
+    private TimeOnly? postEnd;
+    private DateOnly minDate = DateOnly.FromDateTime(DateTime.Today.AddDays(1));
+    private TimeOnly? minTime;
+    private TimeOnly? maxTime;
+    private string? MinTimeAttr => minTime?.ToString("HH:mm");
+    private string? MaxTimeAttr => maxTime?.ToString("HH:mm");
+    
+    private List<Room>? reassignRooms;
+    
+    private List<Employee>? employees;
+    private int selectedEmployeeId;
+    
+    private decimal? cancelFee;
+    private bool cancelWasConfirmed;
+    
+    private bool cameFromPostpone;
+
+    private Session? ActiveSession() =>
+        activeSessionId is null ? null : sessions?.FirstOrDefault(x => x.Id == activeSessionId);
+
+    private static string RowClass(SessionStatus s) => s switch
+    {
+        SessionStatus.Confirmed => "table-success",
+        SessionStatus.Postponed => "table-warning",
+        SessionStatus.Cancelled => "table-secondary text-muted",
+        SessionStatus.Completed => "table-light text-muted",
+        _ => ""
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!CurrentUser.IsLoggedIn) { Nav.NavigateTo("/login"); return; }
+        if (CurrentUser.User is Manager)
+        {
+            var hours = await Booking.GetOperatingHoursAsync();
+            if (hours.HasValue) { minTime = hours.Value.Open; maxTime = hours.Value.Close; }
+            await Load();
+        }
+    }
+
+    private async Task RefreshClick() => await Load();
+
+    private async Task Load()
+    {
+        try { sessions = await Mgr.ListSessionsAsync(); }
+        catch (Exception ex) { error = ex.Message; }
+    }
+
+    private async Task Act(int managerId, int sessionId, Func<int, int, Task> action)
+    {
+        error = null; busy = true;
+        try
+        {
+            await action(managerId, sessionId);
+            await Load();
+        }
+        catch (Exception ex) { error = ex.Message; }
+        finally { busy = false; }
+    }
+
+    private void ClearAction()
+    {
+        activeAction = null; activeSessionId = null;
+        postDate = null; postStart = null; postEnd = null;
+        reassignRooms = null; employees = null; selectedEmployeeId = 0;
+        cancelFee = null; cancelWasConfirmed = false;
+        cameFromPostpone = false;
+        error = null;
+    }
+
+    private void StartCancel(int sessionId, SessionStatus status)
+    {
+        ClearAction();
+        activeAction = "cancel";
+        activeSessionId = sessionId;
+        cancelWasConfirmed = status == SessionStatus.Confirmed;
+    }
+
+    private async Task SubmitCancel()
+    {
+        if (CurrentUser.User is not Manager me || activeSessionId is null) return;
+        error = null; busy = true;
+        try
+        {
+            await Mgr.CancelAsync(me.Id, activeSessionId.Value, cancelWasConfirmed ? cancelFee : null);
+            ClearAction();
+            await Load();
+        }
+        catch (Exception ex) { error = ex.Message; }
+        finally { busy = false; }
+    }
+
+    private void StartPostpone(int sessionId)
+    {
+        ClearAction();
+        activeAction = "postpone";
+        activeSessionId = sessionId;
+    }
+
+    private async Task StartReassign(Session s)
+    {
+        ClearAction();
+        activeAction = "reassign";
+        activeSessionId = s.Id;
+        reassignRooms = await Mgr.GetRoomsForReassignAsync(s.Id, s.StartTime, s.EndTime);
+    }
+
+    private async Task StartAssignEmployee(int sessionId)
+    {
+        ClearAction();
+        activeAction = "assignEmp";
+        activeSessionId = sessionId;
+        employees = await Mgr.ListEmployeesAsync();
+    }
+
+    private async Task SubmitPostpone()
+    {
+        if (CurrentUser.User is not Manager me || activeSessionId is null) return;
+        if (postDate is null || postStart is null || postEnd is null) { error = "Fill all fields."; return; }
+        error = null; busy = true;
+        var sessionId = activeSessionId.Value;
+        try
+        {
+            var start = postDate.Value.ToDateTime(postStart.Value);
+            var end = postDate.Value.ToDateTime(postEnd.Value);
+            await Mgr.PostponeAsync(me.Id, sessionId, start, end);
+            await Load(); 
+
+            var ses = sessions?.FirstOrDefault(x => x.Id == sessionId);
+            if (ses is not null)
+            {
+                ClearAction();
+                activeAction = "reassign";
+                activeSessionId = sessionId;
+                cameFromPostpone = true;
+                reassignRooms = await Mgr.GetRoomsForReassignAsync(sessionId, ses.StartTime, ses.EndTime);
+            }
+            else
+            {
+                ClearAction();
+            }
+        }
+        catch (Exception ex) { error = ex.Message; }
+        finally { busy = false; }
+    }
+
+    private async Task SubmitReassign(int roomId)
+    {
+        if (CurrentUser.User is not Manager me || activeSessionId is null) return;
+        error = null; busy = true;
+        try
+        {
+            await Mgr.ReassignSlotAsync(me.Id, activeSessionId.Value, roomId);
+            ClearAction();
+            await Load();
+        }
+        catch (Exception ex) { error = ex.Message; }
+        finally { busy = false; }
+    }
+
+    private async Task SubmitAssignEmployee()
+    {
+        if (CurrentUser.User is not Manager me || activeSessionId is null || selectedEmployeeId <= 0)
+        { error = "Pick an employee."; return; }
+        error = null; busy = true;
+        try
+        {
+            await Mgr.AssignEmployeeAsync(me.Id, activeSessionId.Value, selectedEmployeeId);
+            ClearAction();
+            await Load();
+        }
+        catch (Exception ex) { error = ex.Message; }
+        finally { busy = false; }
+    }
+
+    private static bool CanCancel(SessionStatus s) =>
+        s == SessionStatus.Pending || s == SessionStatus.Confirmed || s == SessionStatus.Postponed;
+}

@@ -1,0 +1,57 @@
+@page "/login"
+@inject AuthService Auth
+@inject CurrentUserService CurrentUser
+@inject NavigationManager Nav
+
+<PageTitle>Login</PageTitle>
+<h1>Login</h1>
+
+<div class="col-md-5">
+    <div class="mb-3">
+        <label class="form-label">Email</label>
+        <input class="form-control" @bind="email" />
+    </div>
+    <div class="mb-3">
+        <label class="form-label">Password</label>
+        <input type="password" class="form-control" @bind="password" />
+    </div>
+    <button class="btn btn-primary" @onclick="DoLogin" disabled="@busy">Login</button>
+    <a class="btn btn-link" href="register">Register</a>
+
+    @if (error is not null)
+    {
+        <div class="alert alert-danger mt-3">@error</div>
+    }
+</div>
+
+@code {
+    private string email = "";
+    private string password = "";
+    private string? error;
+    private bool busy;
+
+    private async Task DoLogin()
+    {
+        error = null;
+        busy = true;
+        try
+        {
+            var user = await Auth.LoginAsync(email, password);
+            if (user is null)
+            {
+                error = "Invalid email or password.";
+                return;
+            }
+            CurrentUser.SignIn(user);
+            Nav.NavigateTo("/");
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;  
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}
