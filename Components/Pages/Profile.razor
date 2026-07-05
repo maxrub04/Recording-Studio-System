@@ -1,0 +1,174 @@
+@page "/profile"
+@inject CurrentUserService CurrentUser
+@inject ProfileService ProfileSvc
+@inject NavigationManager Nav
+
+<PageTitle>Profile</PageTitle>
+<h1>Profile</h1>
+
+@if (!CurrentUser.IsLoggedIn)
+{
+    <p>Redirecting to login…</p>
+}
+else if (CurrentUser.User is null)
+{
+    <p>Loading…</p>
+}
+else
+{
+    <div class="row">
+        <div class="col-md-6">
+            <div class="card">
+                <div class="card-body">
+                    <h5 class="card-title">Edit Profile</h5>
+
+                    <div class="mb-2">
+                        <label class="form-label">First name</label>
+                        <input class="form-control" @bind="firstName"/>
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label">Last name</label>
+                        <input class="form-control" @bind="lastName"/>
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label">Middle name (optional)</label>
+                        <input class="form-control" @bind="middleName"/>
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label">Email</label>
+                        <input type="email" class="form-control" @bind="email"/>
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label">Phone</label>
+                        <input class="form-control" @bind="phone"/>
+                    </div>
+
+                    <button class="btn btn-primary" @onclick="SaveProfile" disabled="@busyP">Save changes</button>
+
+                    @if (profileMsg is not null)
+                    {
+                        <div class="alert @profileMsgClass mt-3 mb-0">@profileMsg</div>
+                    }
+                </div>
+            </div>
+        </div>
+        
+        <div class="col-md-6">
+            <div class="card">
+                <div class="card-body">
+                    <h5 class="card-title">Change Password</h5>
+
+                    <div class="mb-2">
+                        <label class="form-label">Current password</label>
+                        <input type="password" class="form-control" @bind="oldPassword"/>
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label">New password</label>
+                        <input type="password" class="form-control" @bind="newPassword"/>
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label">Confirm new password</label>
+                        <input type="password" class="form-control" @bind="confirmPassword"/>
+                    </div>
+
+                    <button class="btn btn-primary" @onclick="ChangePassword" disabled="@busyW">Change password</button>
+
+                    @if (passwordMsg is not null)
+                    {
+                        <div class="alert @passwordMsgClass mt-3 mb-0">@passwordMsg</div>
+                    }
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private string firstName = "";
+    private string lastName = "";
+    private string? middleName;
+    private string email = "";
+    private string phone = "";
+
+    private string oldPassword = "";
+    private string newPassword = "";
+    private string confirmPassword = "";
+
+    private string? profileMsg;
+    private string profileMsgClass = "alert-success";
+    private bool busyP;
+
+    private string? passwordMsg;
+    private string passwordMsgClass = "alert-success";
+    private bool busyW;
+
+    protected override void OnInitialized()
+    {
+        if (!CurrentUser.IsLoggedIn) { Nav.NavigateTo("/login"); return; }
+        if (CurrentUser.User is { } u)
+        {
+            firstName = u.FirstName;
+            lastName = u.LastName;
+            middleName = u.MiddleName;
+            email = u.Email;
+            phone = u.Phone;
+        }
+    }
+
+    private async Task SaveProfile()
+    {
+        if (CurrentUser.User is null) return;
+        profileMsg = null;
+        busyP = true;
+        try
+        {
+            var updated = await ProfileSvc.UpdateProfileAsync(
+                CurrentUser.User.Id, firstName, lastName,
+                string.IsNullOrWhiteSpace(middleName) ? null : middleName,
+                phone, email);
+            CurrentUser.SignIn(updated);
+            profileMsg = "Profile updated.";
+            profileMsgClass = "alert-success";
+        }
+        catch (Exception ex)
+        {
+            profileMsg = ex.Message;
+            profileMsgClass = "alert-danger";
+        }
+        finally { busyW = false; busyP = false; }
+    }
+
+    private async Task ChangePassword()
+    {
+        if (CurrentUser.User is null) return;
+        passwordMsg = null;
+
+        if (string.IsNullOrWhiteSpace(newPassword))
+        {
+            passwordMsg = "New password cannot be empty.";
+            passwordMsgClass = "alert-danger";
+            return;
+        }
+        if (newPassword != confirmPassword)
+        {
+            passwordMsg = "New password and confirmation do not match.";
+            passwordMsgClass = "alert-danger";
+            return;
+        }
+
+        busyW = true;
+        try
+        {
+            await ProfileSvc.UpdatePasswordAsync(CurrentUser.User.Id, oldPassword, newPassword);
+            oldPassword = newPassword = confirmPassword = "";
+            passwordMsg = "Password changed.";
+            passwordMsgClass = "alert-success";
+        }
+        catch (Exception ex)
+        {
+            passwordMsg = ex.Message;
+            passwordMsgClass = "alert-danger";
+        }
+        finally { busyW = false; }
+    }
+}

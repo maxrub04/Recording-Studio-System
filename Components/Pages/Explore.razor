@@ -1,0 +1,140 @@
+@page "/explore"
+@using Microsoft.EntityFrameworkCore
+@using RecordingStudioSystem.Data
+@inject AppDbContext Db
+@inject CurrentUserService CurrentUser
+@inject NavigationManager Nav
+
+<PageTitle>Explore associations</PageTitle>
+
+<div class="d-flex align-items-center mb-2">
+    <h1 class="me-3 mb-0">Explore: Session ↔ Artists/Employees</h1>
+    <button class="btn btn-sm btn-outline-secondary" @onclick="RefreshAsync">Refresh</button>
+</div>
+@if (!CurrentUser.IsLoggedIn)
+{
+    <p>Redirecting to login…</p>
+}
+else if (sessions is null)
+{
+    <p>Loading…</p>
+}
+else if (sessions.Count == 0)
+{
+    <div class="alert alert-info">No sessions in the system yet.</div>
+}
+else
+{
+    <div class="row">
+        <!-- Parent list: Sessions (loaded WITHOUT Artists/Employees Includes) -->
+        <div class="col-md-5">
+            <h5>Sessions (@sessions.Count)</h5>
+            <div class="list-group" style="max-height: 70vh; overflow-y: auto;">
+            @foreach (var s in sessions)
+            {
+                <button class="list-group-item list-group-item-action @(s == selected ? "active" : "")"
+                        @onclick="() => SelectAsync(s)">
+                    <div class="d-flex justify-content-between">
+                        <strong>@s.StartTime.ToString("g")</strong>
+                        <span class="badge bg-secondary">@s.SessionStatus</span>
+                    </div>
+                    <small>Room #@s.Room?.Number @s.Room?.Studio.Name</small>
+                </button>
+            }
+            </div>
+        </div>
+
+        <!-- Child list 1: Artists -->
+        <div class="col-md-4">
+            <h5>Artists</h5>
+            @if (selected is null)
+            {
+                <p class="text-muted">Select a session →</p>
+            }
+            else if (selected.Artists.Count == 0)
+            {
+                <p class="text-muted">(none)</p>
+            }
+            else
+            {
+                <ul class="list-group">
+                @foreach (var a in selected.Artists)
+                {
+                    <li class="list-group-item">
+                        <strong>@a.StageName</strong> <span class="text-muted">(@a.ArtistType)</span><br/>
+                        <small>@a.FirstName @a.LastName — @a.Email</small>
+                    </li>
+                }
+                </ul>
+            }
+        </div>
+
+        <!-- Child list 2: Employees -->
+        <div class="col-md-3">
+            <h5>Employees</h5>
+            @if (selected is null)
+            {
+                <p class="text-muted">Select a session →</p>
+            }
+            else if (selected.Employees.Count == 0)
+            {
+                <p class="text-muted">(none assigned)</p>
+            }
+            else
+            {
+                <ul class="list-group">
+                @foreach (var e in selected.Employees)
+                {
+                    <li class="list-group-item">
+                        <strong>@e.FirstName @e.LastName</strong><br/>
+                        <small class="text-muted">@e.GetType().Name</small>
+                    </li>
+                }
+                </ul>
+            }
+        </div>
+    </div>
+
+    @if (error is not null)
+    {
+        <div class="alert alert-danger mt-3">@error</div>
+    }
+}
+
+@code {
+    private List<Session>? sessions;
+    private Session? selected;
+    private string? error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!CurrentUser.IsLoggedIn) { Nav.NavigateTo("/login"); return; }
+        await LoadParentListAsync();
+    }
+
+    private async Task LoadParentListAsync()
+    {
+        error = null;
+        try
+        {
+            sessions = await Db.Sessions
+                .Include(s => s.Room!).ThenInclude(r => r.Studio)
+                .Include(s => s.Manager)
+                .Include(s => s.Artists)
+                .Include(s => s.Employees)
+                .OrderBy(s => s.StartTime)
+                .ToListAsync();
+            selected = null;
+        }
+        catch (Exception ex) { error = ex.Message; }
+    }
+    
+    
+    private void SelectAsync(Session s) => selected = s;
+
+    private async Task RefreshAsync()
+    {
+        Db.ChangeTracker.Clear();
+        await LoadParentListAsync();
+    }
+}

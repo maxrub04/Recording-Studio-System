@@ -1,0 +1,199 @@
+@page "/my-bookings"
+@inject CurrentUserService CurrentUser
+@inject BookingService Booking
+@inject NavigationManager Nav
+
+<PageTitle>My Bookings</PageTitle>
+<div class="d-flex align-items-center mb-3">
+    <h1 class="me-3 mb-0">My Bookings</h1>
+    <button class="btn btn-sm btn-outline-secondary" @onclick="RefreshClick" disabled="@busy">Refresh</button>
+</div>
+
+@if (!CurrentUser.IsLoggedIn)
+{
+    <p>Redirecting to login…</p>
+}
+else if (CurrentUser.User is not Artist artist)
+{
+    <div class="alert alert-warning">This page is for artists.</div>
+}
+else if (sessions is null)
+{
+    <p>Loading…</p>
+}
+else if (sessions.Count == 0)
+{
+    <div class="alert alert-info">You have no bookings yet. <a href="book">Book one</a>.</div>
+}
+else
+{
+    <table class="table">
+        <thead><tr>
+            <th>Start</th><th>End</th><th>Room</th><th>Studio</th>
+            <th>Status</th><th>Payment</th><th>Cost</th><th>Review</th><th>Actions</th>
+        </tr></thead>
+        <tbody>
+        @foreach (var s in sessions)
+        {
+            <tr class="@RowClass(s.SessionStatus)">
+                <td>@s.StartTime.ToString("g")</td>
+                <td>@s.EndTime.ToString("g")</td>
+                <td>@s.Room?.Number</td>
+                <td>@s.Room?.Studio.Name</td>
+                <td>@s.SessionStatus</td>
+                <td>@s.PaymentStatus</td>
+                <td>$@(s.Room is null ? "0.00" : s.CalculateCost(s.Room.HourlyRate).ToString("0.00"))</td>
+                <td style="max-width: 280px; word-break: break-word; white-space: normal;">
+                    @if (s.Review is not null)
+                    {
+                        <span><strong>@s.Review.Rating/5</strong>@(string.IsNullOrWhiteSpace(s.Review.Comment) ? "" : $" — {s.Review.Comment}")</span>
+                    }
+                </td>
+                <td>
+                    @if (CanCancel(s.SessionStatus))
+                    {
+                        <button class="btn btn-sm btn-outline-danger" @onclick="() => StartCancel(s.Id)" disabled="@busy">Cancel</button>
+                    }
+                    @if (s.SessionStatus == SessionStatus.Completed && s.Review is null)
+                    {
+                        <button class="btn btn-sm btn-outline-primary" @onclick="() => StartReview(s.Id)" disabled="@busy">Give Review</button>
+                    }
+                </td>
+            </tr>
+        }
+        </tbody>
+    </table>
+
+    @if (cancelSessionId.HasValue)
+    {
+        var s = sessions.FirstOrDefault(x => x.Id == cancelSessionId);
+        <div class="card mt-3 col-md-7 border-danger">
+            <div class="card-body">
+                <h5>Cancel this booking?</h5>
+                @if (s is not null)
+                {
+                    <p class="mb-2">
+                        <strong>Room #@s.Room?.Number</strong> in @s.Room?.Studio.Name,
+                        @s.StartTime.ToString("g") — @s.EndTime.ToString("g").
+                        @if (s.PaymentStatus == PaymentStatus.Paid)
+                        {
+                            <span class="text-warning">Already paid — cancelling will mark as Refund.</span>
+                        }
+                    </p>
+                }
+                <button class="btn btn-danger" @onclick="ConfirmCancel" disabled="@busy">Yes, cancel it</button>
+                <button class="btn btn-link" @onclick="() => cancelSessionId = null" disabled="@busy">Keep it</button>
+            </div>
+        </div>
+    }
+    else if (reviewSessionId.HasValue)
+    {
+        <div class="card mt-3 col-md-7">
+            <div class="card-body">
+                <h5>Give Review</h5>
+                <div class="mb-2">
+                    <label class="form-label">Rating</label>
+                    <select class="form-select w-auto" @bind="rating">
+                        @for (int i = 1; i <= 5; i++) { <option value="@i">@i</option> }
+                    </select>
+                </div>
+                <div class="mb-2">
+                    <label class="form-label">Comment (optional)</label>
+                    <textarea class="form-control" @bind="comment"></textarea>
+                </div>
+                <button class="btn btn-primary" @onclick="SubmitReview" disabled="@busy">Submit</button>
+                <button class="btn btn-link" @onclick="() => reviewSessionId = null" disabled="@busy">Cancel</button>
+            </div>
+        </div>
+    }
+}
+
+@if (error is not null)
+{
+    <div class="alert alert-danger mt-3">@error</div>
+}
+
+@code {
+    private List<Session>? sessions;
+    private string? error;
+    private bool busy;
+
+    private int? reviewSessionId;
+    private int rating = 5;
+    private string? comment;
+
+    private int? cancelSessionId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!CurrentUser.IsLoggedIn) { Nav.NavigateTo("/login"); return; }
+        if (CurrentUser.User is Artist a) await Load(a.Id);
+    }
+
+    private async Task RefreshClick()
+    {
+        if (CurrentUser.User is Artist a) await Load(a.Id);
+    }
+
+    private async Task Load(int artistId)
+    {
+        try { sessions = await Booking.GetMyBookingsAsync(artistId); }
+        catch (Exception ex) { error = ex.Message; }
+    }
+
+    private void StartCancel(int sessionId)
+    {
+        cancelSessionId = sessionId;
+        reviewSessionId = null;
+        error = null;
+    }
+
+    private async Task ConfirmCancel()
+    {
+        if (CurrentUser.User is not Artist a || cancelSessionId is null) return;
+        error = null; busy = true;
+        try
+        {
+            await Booking.CancelMyBookingAsync(a.Id, cancelSessionId.Value);
+            cancelSessionId = null;
+            await Load(a.Id);
+        }
+        catch (Exception ex) { error = ex.Message; }
+        finally { busy = false; }
+    }
+
+    private static string RowClass(SessionStatus s) => s switch
+    {
+        SessionStatus.Confirmed => "table-success",
+        SessionStatus.Postponed => "table-warning",
+        SessionStatus.Cancelled => "table-secondary text-muted",
+        SessionStatus.Completed => "table-light text-muted",
+        _ => ""
+    };
+
+    private void StartReview(int sessionId)
+    {
+        reviewSessionId = sessionId;
+        rating = 5;
+        comment = null;
+        error = null;
+    }
+
+    private async Task SubmitReview()
+    {
+        if (CurrentUser.User is not Artist a || reviewSessionId is null) return;
+        error = null; busy = true;
+        try
+        {
+            await Booking.GiveReviewAsync(a.Id, reviewSessionId.Value, rating,
+                string.IsNullOrWhiteSpace(comment) ? null : comment);
+            reviewSessionId = null;
+            await Load(a.Id);
+        }
+        catch (Exception ex) { error = ex.Message; }
+        finally { busy = false; }
+    }
+
+    private static bool CanCancel(SessionStatus s) =>
+        s == SessionStatus.Pending || s == SessionStatus.Confirmed || s == SessionStatus.Postponed;
+}
